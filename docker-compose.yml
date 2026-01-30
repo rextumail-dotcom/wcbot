@@ -1,0 +1,23 @@
+services:
+  wcbot:
+    build: .
+    container_name: wcbot
+    environment:
+      PORT: 3000
+      LINE_CHANNEL_ACCESS_TOKEN: ${LINE_CHANNEL_ACCESS_TOKEN}
+      LINE_CHANNEL_SECRET: ${LINE_CHANNEL_SECRET}
+      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      DATABASE_PATH: /data/wcbot.db
+    volumes:
+      - wcbot-data:/data
+      - wcbot-projects:/projects
+    ports:
+      - "3000:3000"
+    init: true
+    restart: unless-stopped
+
+volumes:
+  wcbot-data:
+  wcbot-projects:
