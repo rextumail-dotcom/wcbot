@@ -1,68 +1,103 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
 import type { ClaudeResult, ClaudeRunParams, ClaudeJsonOutput } from './types.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('claude/subprocess');
-const execFileAsync = promisify(execFile);
 
-export async function runClaude(params: ClaudeRunParams): Promise<ClaudeResult> {
-  const { prompt, projectDir, sessionId, timeoutMs = 300_000, model } = params;
+export interface StreamCallbacks {
+  onChunk?: (text: string) => void | Promise<void>;
+  onToolUse?: (toolName: string) => void | Promise<void>;
+}
 
-  const args = ['--print', '--output-format', 'json'];
+export async function runClaude(
+  params: ClaudeRunParams,
+  _callbacks?: StreamCallbacks
+): Promise<ClaudeResult> {
+  const { prompt, projectDir, timeoutMs = 300_000, model, systemPrompt, imagePath } = params;
 
-  if (model) {
-    args.push('--model', model);
+  // Build the full prompt
+  let fullPrompt = prompt;
+  if (systemPrompt) {
+    fullPrompt = `${systemPrompt}\n\n---\n${prompt}`;
+  }
+  if (imagePath) {
+    fullPrompt = `${fullPrompt}\n\n請分析這張圖片：${imagePath}`;
   }
 
-  if (sessionId) {
-    args.push('--session-id', sessionId, '--resume');
-  }
+  // Build command args
+  const args = ['--print', '--output-format', 'json', '--permission-mode', 'acceptEdits'];
+  if (model) args.push('--model', model);
 
-  args.push('-p', prompt);
+  // Build spawn args
+  args.push('-p', fullPrompt);
 
-  log.info('Running Claude CLI', { projectDir, hasSession: !!sessionId });
+  log.info('Running Claude CLI', { projectDir, model, promptLength: fullPrompt.length });
 
-  try {
-    const { stdout, stderr } = await execFileAsync('claude', args, {
+  return new Promise((resolve, reject) => {
+    const proc = spawn('/root/.local/bin/claude', args, {
       cwd: projectDir,
-      timeout: timeoutMs,
-      maxBuffer: 10 * 1024 * 1024,
-      env: {
-        ...process.env,
-        CLAUDE_CODE_ENTRYPOINT: 'wcbot',
-      },
+      stdio: ['ignore', 'pipe', 'pipe'], // Important: ignore stdin to prevent hanging
+      env: process.env,
     });
 
-    if (stderr) {
-      log.warn('Claude stderr', { stderr: stderr.slice(0, 500) });
-    }
+    let stdout = '';
+    let stderr = '';
+    let killed = false;
 
-    const result = parseClaudeOutput(stdout);
-    log.info('Claude completed', {
-      sessionId: result.sessionId,
-      outputLength: result.output.length,
+    // Set timeout
+    const timer = setTimeout(() => {
+      killed = true;
+      proc.kill('SIGTERM');
+    }, timeoutMs);
+
+    proc.stdout.on('data', (data: Buffer) => {
+      stdout += data.toString();
     });
 
-    return result;
-  } catch (err: unknown) {
-    const error = err as { code?: number; stdout?: string; stderr?: string; killed?: boolean };
+    proc.stderr.on('data', (data: Buffer) => {
+      stderr += data.toString();
+    });
 
-    if (error.killed) {
-      throw new Error('Claude Code timed out');
-    }
+    proc.on('close', (code) => {
+      clearTimeout(timer);
 
-    // If there's stdout even on error, try to parse it
-    if (error.stdout) {
-      try {
-        return parseClaudeOutput(error.stdout);
-      } catch {
-        // Fall through to error
+      if (killed) {
+        log.error('Claude CLI timeout', { timeoutMs });
+        reject(new Error(`Claude timed out after ${timeoutMs}ms`));
+        return;
       }
-    }
 
-    throw new Error(`Claude Code failed: ${error.stderr || String(err)}`);
-  }
+      if (stderr) {
+        log.warn('Claude stderr', { stderr: stderr.slice(0, 500) });
+      }
+
+      if (code !== 0) {
+        log.error('Claude CLI error', { code, stderr: stderr.slice(0, 500), stdout: stdout.slice(0, 500) });
+        const details = stderr || stdout || `Exit code ${code}`;
+        reject(new Error(`Claude failed: ${details.slice(0, 500)}`));
+        return;
+      }
+
+      if (!stdout) {
+        reject(new Error('Claude returned no output'));
+        return;
+      }
+
+      const result = parseClaudeOutput(stdout);
+      log.info('Claude completed', {
+        sessionId: result.sessionId,
+        outputLength: result.output.length,
+      });
+
+      resolve(result);
+    });
+
+    proc.on('error', (err) => {
+      clearTimeout(timer);
+      log.error('Claude spawn error', { error: err.message });
+      reject(new Error(`Claude spawn failed: ${err.message}`));
+    });
+  });
 }
 
 function parseClaudeOutput(stdout: string): ClaudeResult {
