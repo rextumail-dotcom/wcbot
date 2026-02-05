@@ -28,10 +28,25 @@ echo ""
 # 檢查 Discord Token
 DISCORD_TOKEN="${DISCORD_BOT_TOKEN:-$1}"
 if [ -z "$DISCORD_TOKEN" ]; then
-    echo -e "${YELLOW}請輸入 Discord Bot Token${NC}"
-    echo "(從 https://discord.com/developers/applications 取得)"
-    echo ""
-    read -p "Token: " DISCORD_TOKEN
+    # 檢查是否為互動式終端
+    if [ -t 0 ]; then
+        echo -e "${YELLOW}請輸入 Discord Bot Token${NC}"
+        echo "(從 https://discord.com/developers/applications 取得)"
+        echo ""
+        read -p "Token: " DISCORD_TOKEN
+    else
+        # 非互動式 (curl | bash)，顯示使用說明
+        echo -e "${RED}錯誤: 需要 Discord Bot Token${NC}"
+        echo ""
+        echo "使用方式:"
+        echo -e "  ${CYAN}curl -fsSL https://raw.githubusercontent.com/$REPO/main/scripts/install.sh | bash -s -- YOUR_TOKEN${NC}"
+        echo ""
+        echo "或使用環境變數:"
+        echo -e "  ${CYAN}DISCORD_BOT_TOKEN=xxx curl -fsSL ... | bash${NC}"
+        echo ""
+        echo "取得 Token: https://discord.com/developers/applications"
+        exit 1
+    fi
 fi
 [ -z "$DISCORD_TOKEN" ] && error "需要 Discord Bot Token"
 
